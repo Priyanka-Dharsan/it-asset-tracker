@@ -86,9 +86,9 @@ resources:
 permissions:
   - user_name: sowmighapriyanka@gmail.com
     level: CAN_MANAGE
-  - service_principal_name: <client-id>
+  - service_principal_name: 6c315612-b047-44d4-8dda-5948bc5979ab
     level: CAN_MANAGE
-    
+
 targets:
   dev:
     default: true
