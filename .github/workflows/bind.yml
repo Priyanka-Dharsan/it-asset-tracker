@@ -1,0 +1,20 @@
+name: Bind existing apps (run once)
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+  DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+  DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+
+jobs:
+  bind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+      - run: databricks bundle deployment bind app it-asset-tracker-dev -t dev --auto-approve
+      - run: databricks bundle deployment bind app it-asset-tracker -t prod --auto-approve

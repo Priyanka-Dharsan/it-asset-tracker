@@ -1,21 +1,22 @@
-import js from '@eslint/js';
-import tseslint from 'typescript-eslint';
-import reactPlugin from 'eslint-plugin-react';
-import reactHooksPlugin from 'eslint-plugin-react-hooks';
-import reactRefreshPlugin from 'eslint-plugin-react-refresh';
-import prettier from 'eslint-config-prettier';
+import js from "@eslint/js";
+import tseslint from "typescript-eslint";
+import reactPlugin from "eslint-plugin-react";
+import reactHooksPlugin from "eslint-plugin-react-hooks";
+import reactRefreshPlugin from "eslint-plugin-react-refresh";
+import prettier from "eslint-config-prettier";
 
 export default tseslint.config(
   // Global ignores
   {
     ignores: [
-      '**/dist/**',
-      '**/build/**',
-      '**/node_modules/**',
-      '**/.next/**',
-      '**/coverage/**',
-      'client/dist/**',
-      '**.databricks/**',
+      "**/dist/**",
+      "**/build/**",
+      "**/node_modules/**",
+      "**/.next/**",
+      "**/coverage/**",
+      "client/dist/**",
+      "**.databricks/**",
+      "shared/appkit-types/**",
     ],
   },
 
@@ -35,39 +36,49 @@ export default tseslint.config(
 
   // React config for client-side files
   {
-    files: ['client/**/*.{ts,tsx}', '**/*.tsx'],
+    files: ["client/**/*.{ts,tsx}", "**/*.tsx"],
     plugins: {
       react: reactPlugin,
-      'react-hooks': reactHooksPlugin,
-      'react-refresh': reactRefreshPlugin,
+      "react-hooks": reactHooksPlugin,
+      "react-refresh": reactRefreshPlugin,
     },
     settings: {
       react: {
-        version: 'detect',
+        version: "detect",
       },
     },
     rules: {
       ...reactPlugin.configs.recommended.rules,
-      ...reactPlugin.configs['jsx-runtime'].rules,
+      ...reactPlugin.configs["jsx-runtime"].rules,
       ...reactHooksPlugin.configs.recommended.rules,
-      'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
-      'react/prop-types': 'off', // Using TypeScript for prop validation
-      'react/no-array-index-key': 'warn',
+      "react-refresh/only-export-components": [
+        "warn",
+        { allowConstantExport: true },
+      ],
+      "react/prop-types": "off", // Using TypeScript for prop validation
+      "react/no-array-index-key": "warn",
     },
   },
 
   // Node.js specific config for server files
   {
-    files: ['server/**/*.ts', '*.config.{js,ts}'],
+    files: ["server/**/*.ts", "*.config.{js,ts}"],
     rules: {
-      '@typescript-eslint/no-var-requires': 'off',
+      "@typescript-eslint/no-var-requires": "off",
     },
   },
 
   // Disable type-checking for JS config files and standalone config files
   {
-    files: ['**/*.js', '*.config.ts', '**/*.config.ts'],
+    files: ["**/*.js", "*.config.ts", "**/*.config.ts"],
     ...tseslint.configs.disableTypeChecked,
+  },
+
+  {
+    files: ["server/example.test.ts"],
+    rules: {
+      "@typescript-eslint/require-await": "off",
+    },
   },
 
   // Prettier config (must be last to override other formatting rules)
@@ -76,14 +87,14 @@ export default tseslint.config(
   // Custom rules
   {
     rules: {
-      '@typescript-eslint/no-unused-vars': [
-        'error',
+      "@typescript-eslint/no-unused-vars": [
+        "error",
         {
-          argsIgnorePattern: '^_',
-          varsIgnorePattern: '^_',
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
         },
       ],
-      '@typescript-eslint/no-explicit-any': 'warn',
+      "@typescript-eslint/no-explicit-any": "warn",
     },
-  }
+  },
 );

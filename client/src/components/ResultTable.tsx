@@ -6,7 +6,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@databricks/appkit-ui/react';
+} from "@databricks/appkit-ui/react";
 
 interface ResultTableProps<T extends object> {
   rows: T[] | null;
@@ -15,11 +15,24 @@ interface ResultTableProps<T extends object> {
   emptyMessage?: string;
 }
 
+function formatCell(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
+}
 export function ResultTable<T extends object>({
   rows,
   loading,
   error,
-  emptyMessage = 'No rows.',
+  emptyMessage = "No rows.",
 }: ResultTableProps<T>) {
   if (error) {
     return (
@@ -38,7 +51,9 @@ export function ResultTable<T extends object>({
     );
   }
   if (!rows || rows.length === 0) {
-    return <div className="text-muted-foreground text-sm py-6">{emptyMessage}</div>;
+    return (
+      <div className="text-muted-foreground text-sm py-6">{emptyMessage}</div>
+    );
   }
 
   const columns = Object.keys(rows[0]);
@@ -52,10 +67,10 @@ export function ResultTable<T extends object>({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {rows.map((row, i) => (
-          <TableRow key={i}>
+        {rows.map((row) => (
+          <TableRow key={String((row as { id: unknown }).id)}>
             {columns.map((c) => (
-              <TableCell key={c}>{String((row as Record<string, unknown>)[c] ?? '')}</TableCell>
+              <TableCell key={c}>{formatCell(Reflect.get(row, c))}</TableCell>
             ))}
           </TableRow>
         ))}
