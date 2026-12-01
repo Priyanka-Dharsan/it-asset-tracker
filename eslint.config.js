@@ -17,6 +17,7 @@ export default tseslint.config(
       "client/dist/**",
       "**.databricks/**",
       "shared/appkit-types/**",
+      'scripts/**',
     ],
   },
 
