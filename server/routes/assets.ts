@@ -208,7 +208,7 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
       '/api/lakebase/employees',
       handle(async (_req, res) => {
         const { rows } = await appkit.lakebase.query(
-          'SELECT employee_id, full_name, department FROM app.employees_broken WHERE is_active ORDER BY full_name',
+          'SELECT employee_id, full_name, department FROM app.employees WHERE is_active ORDER BY full_name',
         );
         res.json(rows);
       }),
@@ -302,7 +302,7 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
           if (asset.rows[0].status !== 'Available') {
             throw new HttpError(409, `Asset is ${String(asset.rows[0].status)}, not Available`);
           }
-          const emp = await tx.query('SELECT is_active FROM app.employees_broken WHERE employee_id = $1', [
+          const emp = await tx.query('SELECT is_active FROM app.employees WHERE employee_id = $1', [
             b.employee_id,
           ]);
           if (emp.rows.length === 0) throw new HttpError(404, 'Employee not found');
