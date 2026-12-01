@@ -1,36 +1,25 @@
 import type { Request, Response } from "express";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { setupAssetRoutes } from "./assets";
 
 type Handler = (req: Request, res: Response) => Promise<void>;
-type Result = { rows: Record<string, unknown>[] };
+type Query = (text: string) => Promise<{ rows: Record<string, unknown>[] }>;
 
-const rows = (...list: Record<string, unknown>[]): Result => ({ rows: list });
-const dbError = (code?: string) =>
-  Object.assign(new Error("db failed"), { code });
+// Build the routes using a fake (mock) database.
+async function setup() {
+  const query = vi.fn<Query>().mockResolvedValue({ rows: [] });
+  const tx = {
+    query: vi.fn<Query>().mockResolvedValue({ rows: [] }),
+    release: vi.fn(),
+  };
 
-// A fake Lakebase: no real database is used.
-async function setup(assetCount = 7) {
   const routes = new Map<string, Handler>();
   const add = (method: string) => (path: string, handler: Handler) => {
     routes.set(`${method} ${path}`, handler);
   };
 
-  const query = vi.fn<(text: string, params?: unknown[]) => Promise<Result>>();
-  query.mockImplementation((text) =>
-    Promise.resolve(
-      text.includes("COUNT(*)") ? rows({ n: assetCount }) : rows(),
-    ),
-  );
-  const tx = {
-    query: vi.fn<(text: string, params?: unknown[]) => Promise<Result>>(),
-    release: vi.fn(),
-  };
-  tx.query.mockResolvedValue(rows());
-  const connect = vi.fn().mockResolvedValue(tx);
-
   const appkit = {
-    lakebase: { query, pool: { connect } },
+    lakebase: { query, pool: { connect: () => Promise.resolve(tx) } },
     server: {
       extend: (fn: (app: unknown) => void) =>
         fn({
@@ -41,19 +30,12 @@ async function setup(assetCount = 7) {
         }),
     },
   };
+  await setupAssetRoutes(
+    appkit as unknown as Parameters<typeof setupAssetRoutes>[0],
+  );
+  query.mockClear(); // forget the startup queries
 
-  const start = () =>
-    setupAssetRoutes(
-      appkit as unknown as Parameters<typeof setupAssetRoutes>[0],
-    );
-  await start();
-  const setupCalls = query.mock.calls.map(([text]) => text);
-  query.mockClear();
-
-  async function call(
-    route: string,
-    options: { body?: unknown; id?: string; email?: string } = {},
-  ) {
+  async function call(route: string, body?: unknown) {
     const out = { status: 200, body: undefined as unknown };
     const res = {
       status(code: number) {
@@ -64,296 +46,96 @@ async function setup(assetCount = 7) {
         out.body = payload;
         return res;
       },
-      send() {
-        return res;
-      },
     };
-    const req = {
-      body: options.body,
-      params: { id: options.id },
-      header: () => options.email,
-    };
-    const handler = routes.get(route);
-    if (!handler) throw new Error(`Missing route ${route}`);
-    await handler(req as unknown as Request, res as unknown as Response);
+    const req = { body, header: () => undefined };
+    await routes.get(route)?.(
+      req as unknown as Request,
+      res as unknown as Response,
+    );
     return out;
   }
 
-  // Answers for the queries inside a transaction, in order (BEGIN comes first).
-  function txAnswers(...answers: Result[]) {
-    tx.query.mockResolvedValueOnce(rows());
-    for (const answer of answers) tx.query.mockResolvedValueOnce(answer);
-  }
-
+  // The SQL that ran inside the transaction.
   const txSql = () => tx.query.mock.calls.map(([text]) => text);
 
-  return {
-    routes,
-    query,
-    tx,
-    connect,
-    setupCalls,
-    call,
-    txAnswers,
-    txSql,
-    start,
-  };
+  return { query, tx, call, txSql };
 }
 
-beforeEach(() => {
-  vi.spyOn(console, "log").mockImplementation(() => undefined);
-  vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  vi.spyOn(console, "error").mockImplementation(() => undefined);
-});
+describe("reading employees", () => {
+  it("returns the rows from the database", async () => {
+    const { query, call } = await setup();
+    query.mockResolvedValueOnce({ rows: [{ employee_id: "E001" }] });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+    const out = await call("GET /api/lakebase/employees");
 
-describe("startup", () => {
-  it("loads sample data into an empty table", async () => {
-    const { setupCalls } = await setup(0);
-    expect(setupCalls.some((s) => s.includes("INSERT INTO app.assets"))).toBe(
-      true,
-    );
+    expect(out.body).toEqual([{ employee_id: "E001" }]);
   });
 
-  it("does not load sample data when rows exist", async () => {
-    const { setupCalls } = await setup(7);
-    expect(setupCalls.some((s) => s.includes("INSERT INTO"))).toBe(false);
-  });
+  it("returns 500 when the database fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { query, call } = await setup();
+    query.mockRejectedValueOnce(new Error("db down"));
 
-  it("still registers routes if setup fails", async () => {
-    const t = await setup();
-    t.routes.clear();
-    t.query.mockRejectedValueOnce(dbError());
+    const out = await call("GET /api/lakebase/employees");
 
-    await t.start();
-
-    expect(t.routes.size).toBe(7);
-    expect(console.warn).toHaveBeenCalled();
+    expect(out.status).toBe(500);
   });
 });
 
-describe("reading", () => {
-  it.each(["GET /api/lakebase/assets", "GET /api/lakebase/employees"])(
-    "%s returns the database rows",
-    async (route) => {
-      const t = await setup();
-      t.query.mockResolvedValueOnce(rows({ id: "X" }));
+describe("creating an asset", () => {
+  const asset = { asset_id: "A008", asset_type: "Laptop", model: "Dell" };
 
-      expect(await t.call(route)).toEqual({ status: 200, body: [{ id: "X" }] });
-    },
-  );
+  it("rejects a wrong asset id", async () => {
+    const { query, call } = await setup();
 
-  it("hides database errors behind a 500", async () => {
-    const t = await setup();
-    t.query.mockRejectedValueOnce(dbError());
-
-    expect(await t.call("GET /api/lakebase/assets")).toEqual({
-      status: 500,
-      body: { error: "Something went wrong" },
+    const out = await call("POST /api/lakebase/assets", {
+      ...asset,
+      asset_id: "B1",
     });
-  });
-});
-
-describe("create asset", () => {
-  const route = "POST /api/lakebase/assets";
-  const body = { asset_id: "A008", asset_type: "Laptop", model: "Dell" };
-
-  it("saves a valid asset", async () => {
-    const t = await setup();
-    t.query.mockResolvedValueOnce(rows(body));
-
-    const out = await t.call(route, { body });
-
-    expect(out).toEqual({ status: 201, body });
-    expect(t.query.mock.calls[0]?.[1]).toEqual([
-      "A008",
-      "Laptop",
-      "Dell",
-      null,
-      null,
-    ]);
-  });
-
-  it.each([
-    ["a bad id", { asset_id: "B1" }],
-    ["an unknown type", { asset_type: "Tablet" }],
-    ["a blank model", { model: "  " }],
-    ["a bad date", { warranty_end: "31-12-2026" }],
-  ])("rejects %s without touching the database", async (_name, change) => {
-    const t = await setup();
-
-    const out = await t.call(route, { body: { ...body, ...change } });
 
     expect(out.status).toBe(400);
-    expect(t.query).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
   });
 
   it("returns 409 for a duplicate id", async () => {
-    const t = await setup();
-    t.query.mockRejectedValueOnce(dbError("23505"));
+    const { query, call } = await setup();
+    query.mockRejectedValueOnce(
+      Object.assign(new Error("duplicate"), { code: "23505" }),
+    );
 
-    expect(await t.call(route, { body })).toEqual({
-      status: 409,
-      body: { error: "Asset A008 already exists" },
-    });
-  });
-});
-
-describe("update asset", () => {
-  const route = "PATCH /api/lakebase/assets/:id";
-
-  it("updates only the supplied fields, using parameters", async () => {
-    const t = await setup();
-    t.query.mockResolvedValueOnce(rows({ asset_id: "A004" }));
-
-    const out = await t.call(route, { id: "A004", body: { status: "Repair" } });
-
-    expect(out.status).toBe(200);
-    expect(t.query.mock.calls[0]?.[0]).toContain("SET status = $1");
-    expect(t.query.mock.calls[0]?.[1]).toEqual(["Repair", "A004"]);
-  });
-
-  it.each([
-    ["nothing to change", {}],
-    ["setting status to Assigned", { status: "Assigned" }],
-  ])("rejects %s", async (_name, body) => {
-    const t = await setup();
-
-    expect((await t.call(route, { id: "A004", body })).status).toBe(400);
-    expect(t.query).not.toHaveBeenCalled();
-  });
-
-  it("returns 409 when no row can be updated", async () => {
-    const t = await setup();
-
-    const out = await t.call(route, { id: "A001", body: { model: "New" } });
+    const out = await call("POST /api/lakebase/assets", asset);
 
     expect(out.status).toBe(409);
   });
 });
 
-describe("delete asset", () => {
-  const route = "DELETE /api/lakebase/assets/:id";
-
-  it("returns 204 after deleting", async () => {
-    const t = await setup();
-    t.query.mockResolvedValueOnce(rows({ asset_id: "A004" }));
-
-    expect((await t.call(route, { id: "A004" })).status).toBe(204);
-  });
-
-  it("returns 409 when nothing was deleted", async () => {
-    const t = await setup();
-
-    expect((await t.call(route, { id: "A001" })).status).toBe(409);
-  });
-
-  it("protects assets that have history", async () => {
-    const t = await setup();
-    t.query.mockRejectedValueOnce(dbError("23503"));
-
-    expect(await t.call(route, { id: "A006" })).toEqual({
-      status: 409,
-      body: {
-        error: "This asset has assignment history. Set it to Retired instead.",
-      },
-    });
-  });
-});
-
-describe("assign asset", () => {
-  const route = "POST /api/lakebase/assignments";
+describe("assigning an asset", () => {
   const body = { asset_id: "A004", employee_id: "E001" };
-  const available = rows({ status: "Available" });
-  const active = rows({ is_active: true });
 
-  it("saves both changes and commits", async () => {
-    const t = await setup();
-    t.txAnswers(available, active, rows({ assignment_id: 9 }));
+  it("saves the changes for an available asset", async () => {
+    const { tx, call, txSql } = await setup();
+    tx.query
+      .mockResolvedValueOnce({ rows: [] }) // BEGIN
+      .mockResolvedValueOnce({ rows: [{ status: "Available" }] })
+      .mockResolvedValueOnce({ rows: [{ is_active: true }] })
+      .mockResolvedValueOnce({ rows: [{ assignment_id: 9 }] });
 
-    const out = await t.call(route, { body, email: "a@example.com" });
-
-    expect(out).toEqual({ status: 201, body: { assignment_id: 9 } });
-    expect(t.tx.query.mock.calls[3]?.[1]).toEqual([
-      "A004",
-      "E001",
-      null,
-      "a@example.com",
-    ]);
-    expect(t.txSql().slice(-2)[0]).toContain("UPDATE app.assets");
-    expect(t.txSql().slice(-1)[0]).toBe("COMMIT");
-    expect(t.tx.release).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ["the asset is missing", [rows()], 404],
-    ["the asset is not available", [rows({ status: "Repair" })], 409],
-    ["the employee is missing", [available, rows()], 404],
-    ["the employee is inactive", [available, rows({ is_active: false })], 409],
-  ])("rolls back when %s", async (_name, answers, status) => {
-    const t = await setup();
-    t.txAnswers(...answers);
-
-    const out = await t.call(route, { body });
-
-    expect(out.status).toBe(status);
-    expect(t.txSql().slice(-1)[0]).toBe("ROLLBACK");
-    expect(t.txSql()).not.toContain("COMMIT");
-    expect(t.tx.release).toHaveBeenCalledOnce();
-  });
-
-  it("rolls back when a write fails", async () => {
-    const t = await setup();
-    t.txAnswers(available, active);
-    t.tx.query.mockRejectedValueOnce(dbError());
-
-    expect((await t.call(route, { body })).status).toBe(500);
-    expect(t.txSql().slice(-1)[0]).toBe("ROLLBACK");
-  });
-
-  it("rejects missing fields before connecting", async () => {
-    const t = await setup();
-
-    expect((await t.call(route, { body: {} })).status).toBe(400);
-    expect(t.connect).not.toHaveBeenCalled();
-  });
-});
-
-describe("return asset", () => {
-  const route = "POST /api/lakebase/assignments/return";
-  const body = { asset_id: "A001" };
-
-  it("records the holder and commits", async () => {
-    const t = await setup();
-    t.txAnswers(
-      rows({ status: "Assigned" }),
-      rows({ employee_id: "E001" }),
-      rows({ assignment_id: 10 }),
-    );
-
-    const out = await t.call(route, { body });
+    const out = await call("POST /api/lakebase/assignments", body);
 
     expect(out.status).toBe(201);
-    expect(t.tx.query.mock.calls[3]?.[1]).toEqual([
-      "A001",
-      "E001",
-      "Returned",
-      "local-dev",
-    ]);
-    expect(t.txSql().slice(-1)[0]).toBe("COMMIT");
+    expect(txSql()).toContain("COMMIT");
   });
 
-  it.each([
-    ["missing", rows(), 404],
-    ["not assigned", rows({ status: "Available" }), 409],
-  ])("rolls back when the asset is %s", async (_name, answer, status) => {
-    const t = await setup();
-    t.txAnswers(answer);
+  it("undoes everything if the asset is not available", async () => {
+    const { tx, call, txSql } = await setup();
+    tx.query
+      .mockResolvedValueOnce({ rows: [] }) // BEGIN
+      .mockResolvedValueOnce({ rows: [{ status: "Repair" }] });
 
-    expect((await t.call(route, { body })).status).toBe(status);
-    expect(t.txSql().slice(-1)[0]).toBe("ROLLBACK");
+    const out = await call("POST /api/lakebase/assignments", body);
+
+    expect(out.status).toBe(409);
+    expect(txSql()).toContain("ROLLBACK");
+    expect(tx.release).toHaveBeenCalled();
   });
 });

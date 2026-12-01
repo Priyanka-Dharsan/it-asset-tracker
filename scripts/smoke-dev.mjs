@@ -25,7 +25,7 @@ async function request(url, options = {}) {
 async function smoke() {
   const host = DATABRICKS_HOST.replace(/\/$/, '');
   const basic = Buffer.from(`${DATABRICKS_CLIENT_ID}:${DATABRICKS_CLIENT_SECRET}`).toString('base64');
-  const { access_token: token } = await request(`${host}/oidc/v1/token`, {
+  const { access_token: token } = await request(`${host}/oidc/v1/token`, {  //temp sign-in token for robot (SP ID)
     method: 'POST',
     headers: { Authorization: `Basic ${basic}` },
     body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'all-apis' }),
