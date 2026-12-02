@@ -1,15 +1,20 @@
-import { z } from 'zod'; // Data Validation Library
-import type { Application, Request, Response } from 'express';
+import { z } from "zod"; // Data Validation Library
+import type { Application, Request, Response } from "express";
+import { createCache } from "../cache";
+import { log } from "../logger";
 
 type Row = Record<string, unknown>; // keys-strings, value-unknown type(because ts check value before using, instead of "any")
 
-interface Db { // What a db connection able to do
+interface Db {
+  // What a db connection able to do
   query(text: string, params?: unknown[]): Promise<{ rows: Row[] }>;
 }
-interface TxClient extends Db { //db client used for transactions 
+interface TxClient extends Db {
+  //db client used for transactions
   release(): void;
 }
-interface AppKitWithLakebase { // Appkit environment expected by code
+interface AppKitWithLakebase {
+  // Appkit environment expected by code
   lakebase: Db & { pool: { connect(): Promise<TxClient> } };
   server: { extend(fn: (app: Application) => void): void };
 }
@@ -78,9 +83,9 @@ const SEED_SQL = [
 const optionalDate = z.iso.date().nullable().optional();
 
 const CreateAssetBody = z.object({
-  asset_id: z.string().regex(/^A\d{3,}$/, 'Asset id must look like A008'),
-  asset_type: z.enum(['Laptop', 'Monitor', 'Phone']),
-  model: z.string().trim().min(1, 'Model is required'),
+  asset_id: z.string().regex(/^A\d{3,}$/, "Asset id must look like A008"),
+  asset_type: z.enum(["Laptop", "Monitor", "Phone"]),
+  model: z.string().trim().min(1, "Model is required"),
   purchase_date: optionalDate,
   warranty_end: optionalDate,
 });
@@ -90,10 +95,10 @@ const UpdateAssetBody = z
     model: z.string().trim().min(1),
     warranty_end: z.iso.date().nullable(),
     // 'Assigned' is deliberately missing: only an assignment can set it.
-    status: z.enum(['Available', 'Repair', 'Retired']),
+    status: z.enum(["Available", "Repair", "Retired"]),
   })
   .partial() // makes field optional
-  .refine((b) => Object.keys(b).length > 0, 'Nothing to update'); // checks atleast one field is supplied
+  .refine((b) => Object.keys(b).length > 0, "Nothing to update"); // checks atleast one field is supplied
 
 const AssignBody = z.object({
   asset_id: z.string().min(1),
@@ -120,7 +125,7 @@ class HttpError extends Error {
 
 /** Who made the change. Databricks Apps forwards the signed-in user's email. */
 function actor(req: Request): string {
-  return req.header('x-forwarded-email') ?? 'local-dev';
+  return req.header("x-forwarded-email") ?? "local-dev";
 }
 
 /** Runs fn inside BEGIN / COMMIT. Any error rolls everything back. */
@@ -130,33 +135,46 @@ async function withTransaction<T>(
 ): Promise<T> {
   const client = await appkit.lakebase.pool.connect();
   try {
-    await client.query('BEGIN');
+    await client.query("BEGIN");
     const result = await fn(client);
-    await client.query('COMMIT');
+    await client.query("COMMIT");
     return result;
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => undefined);
+    await client.query("ROLLBACK").catch(() => undefined);
     throw err;
   } finally {
     client.release();
   }
 }
 
-
 // Error-Handling Wrapper for API Routes
 function handle(fn: (req: Request, res: Response) => Promise<void>) {
   return async (req: Request, res: Response) => {
+    const started = Date.now();
     try {
       await fn(req, res);
     } catch (err) {
       if (err instanceof HttpError) {
         res.status(err.status).json({ error: err.message });
       } else if (err instanceof z.ZodError) {
-        res.status(400).json({ error: err.issues.map((i) => i.message).join('; ') });
+        res
+          .status(400)
+          .json({ error: err.issues.map((i) => i.message).join("; ") });
       } else {
-        console.error('[lakebase] request failed:', err);
-        res.status(500).json({ error: 'Something went wrong' });
+        log("error", "request_failed", {
+          method: req.method,
+          path: req.path,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        res.status(500).json({ error: "Something went wrong" });
       }
+    } finally {
+      log("info", "request", {
+        method: req.method,
+        path: req.path,
+        status: res.statusCode,
+        ms: Date.now() - started,
+      });
     }
   };
 }
@@ -166,27 +184,46 @@ const ASSET_COLUMNS = `asset_id, asset_type, model, status,
   to_char(purchase_date, 'YYYY-MM-DD') AS purchase_date,
   to_char(warranty_end, 'YYYY-MM-DD') AS warranty_end`;
 
+// Result limit: 100 rows by default, never more than 500.
+const RowLimit = z.coerce.number().int().min(1).max(500).default(100);
+
+// Safe reads are cached for this long. Every successful change clears the cache.
+const CACHE_TTL_MS = 30_000;
 // ---------------------------------------------------------------------------
 // 4. Setup + routes
 // ---------------------------------------------------------------------------
 export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
   try {
     for (const stmt of SETUP_SQL) await appkit.lakebase.query(stmt);
-    const { rows } = await appkit.lakebase.query('SELECT COUNT(*)::int AS n FROM app.assets');
+    const { rows } = await appkit.lakebase.query(
+      "SELECT COUNT(*)::int AS n FROM app.assets",
+    );
     if (rows[0]?.n === 0) {
       for (const stmt of SEED_SQL) await appkit.lakebase.query(stmt);
-      console.log('[lakebase] Created app schema and loaded sample data');
+      console.log("[lakebase] Created app schema and loaded sample data");
     }
   } catch (err) {
-    console.warn('[lakebase] Setup failed:', (err as Error).message);
+    console.warn("[lakebase] Setup failed:", (err as Error).message);
+  }
+
+  const cache = createCache(CACHE_TTL_MS);
+
+  async function cachedRows(key: string, sql: string, limit: number) {
+    const { value, hit } = await cache.get(`${key}:${limit}`, async () => {
+      const { rows } = await appkit.lakebase.query(`${sql} LIMIT $1`, [limit]);
+      return rows;
+    });
+    log("info", "cache", { key, limit, hit, rows: value.length });
+    return value;
   }
 
   appkit.server.extend((app) => {
     // ---- READ (operational view, always current) ----
     app.get(
-      '/api/lakebase/assets',
-      handle(async (_req, res) => {
-        const { rows } = await appkit.lakebase.query(
+      "/api/lakebase/assets",
+      handle(async (req, res) => {
+        const rows = await cachedRows(
+          "assets",
           `SELECT a.asset_id, a.asset_type, a.model, a.status,
                   to_char(a.purchase_date, 'YYYY-MM-DD') AS purchase_date,
                   to_char(a.warranty_end, 'YYYY-MM-DD') AS warranty_end,
@@ -199,16 +236,19 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
            ) h ON h.action = 'Assign'
            LEFT JOIN app.employees e ON e.employee_id = h.employee_id
            ORDER BY a.asset_id`,
+          RowLimit.parse(req.query?.limit),
         );
         res.json(rows);
       }),
     );
 
     app.get(
-      '/api/lakebase/employees',
-      handle(async (_req, res) => {
-        const { rows } = await appkit.lakebase.query(
-          'SELECT employee_id, full_name, department FROM app.employees WHERE is_active ORDER BY full_name',
+      "/api/lakebase/employees",
+      handle(async (req, res) => {
+        const rows = await cachedRows(
+          "employees",
+          "SELECT employee_id, full_name, department FROM app.employees WHERE is_active ORDER BY full_name",
+          RowLimit.parse(req.query?.limit),
         );
         res.json(rows);
       }),
@@ -216,7 +256,7 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
 
     // ---- CREATE an asset ----
     app.post(
-      '/api/lakebase/assets',
+      "/api/lakebase/assets",
       handle(async (req, res) => {
         const b = CreateAssetBody.parse(req.body);
         try {
@@ -224,11 +264,18 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
             `INSERT INTO app.assets (asset_id, asset_type, model, purchase_date, warranty_end)
              VALUES ($1, $2, $3, $4, $5)
              RETURNING ${ASSET_COLUMNS}`,
-            [b.asset_id, b.asset_type, b.model, b.purchase_date ?? null, b.warranty_end ?? null],
+            [
+              b.asset_id,
+              b.asset_type,
+              b.model,
+              b.purchase_date ?? null,
+              b.warranty_end ?? null,
+            ],
           );
+          cache.clear();
           res.status(201).json(rows[0]);
         } catch (err) {
-          if ((err as { code?: string }).code === '23505') {
+          if ((err as { code?: string }).code === "23505") {
             throw new HttpError(409, `Asset ${b.asset_id} already exists`);
           }
           throw err;
@@ -238,13 +285,13 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
 
     // ---- UPDATE an asset ----
     app.patch(
-      '/api/lakebase/assets/:id',
+      "/api/lakebase/assets/:id",
       handle(async (req, res) => {
         const b = UpdateAssetBody.parse(req.body);
         const sets: string[] = [];
         const params: unknown[] = [];
         // Fixed column names only; values always go through $n parameters.
-        for (const col of ['model', 'warranty_end', 'status'] as const) {
+        for (const col of ["model", "warranty_end", "status"] as const) {
           if (b[col] !== undefined) {
             params.push(b[col]);
             sets.push(`${col} = $${params.length}`);
@@ -252,21 +299,25 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
         }
         params.push(req.params.id);
         const { rows } = await appkit.lakebase.query(
-          `UPDATE app.assets SET ${sets.join(', ')}
+          `UPDATE app.assets SET ${sets.join(", ")}
            WHERE asset_id = $${params.length} AND status <> 'Assigned'
            RETURNING ${ASSET_COLUMNS}`,
           params,
         );
         if (rows.length === 0) {
-          throw new HttpError(409, 'Asset not found, or it is assigned (return it first)');
+          throw new HttpError(
+            409,
+            "Asset not found, or it is assigned (return it first)",
+          );
         }
+        cache.clear();
         res.json(rows[0]);
       }),
     );
 
     // ---- DELETE an asset ----
     app.delete(
-      '/api/lakebase/assets/:id',
+      "/api/lakebase/assets/:id",
       handle(async (req, res) => {
         try {
           const { rows } = await appkit.lakebase.query(
@@ -274,12 +325,19 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
             [req.params.id],
           );
           if (rows.length === 0) {
-            throw new HttpError(409, 'Asset not found, or it is assigned (return it first)');
+            throw new HttpError(
+              409,
+              "Asset not found, or it is assigned (return it first)",
+            );
           }
+          cache.clear();
           res.status(204).send();
         } catch (err) {
-          if ((err as { code?: string }).code === '23503') {
-            throw new HttpError(409, 'This asset has assignment history. Set it to Retired instead.');
+          if ((err as { code?: string }).code === "23503") {
+            throw new HttpError(
+              409,
+              "This asset has assignment history. Set it to Retired instead.",
+            );
           }
           throw err;
         }
@@ -288,25 +346,32 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
 
     // ---- ASSIGN: two writes that succeed or fail together ----
     app.post(
-      '/api/lakebase/assignments',
+      "/api/lakebase/assignments",
       handle(async (req, res) => {
         const b = AssignBody.parse(req.body);
         const who = actor(req);
         const created = await withTransaction(appkit, async (tx) => {
           // FOR UPDATE locks the row, so two people cannot assign the same asset at once.
           const asset = await tx.query(
-            'SELECT status FROM app.assets WHERE asset_id = $1 FOR UPDATE',
+            "SELECT status FROM app.assets WHERE asset_id = $1 FOR UPDATE",
             [b.asset_id],
           );
-          if (asset.rows.length === 0) throw new HttpError(404, 'Asset not found');
-          if (asset.rows[0].status !== 'Available') {
-            throw new HttpError(409, `Asset is ${String(asset.rows[0].status)}, not Available`);
+          if (asset.rows.length === 0)
+            throw new HttpError(404, "Asset not found");
+          if (asset.rows[0].status !== "Available") {
+            throw new HttpError(
+              409,
+              `Asset is ${String(asset.rows[0].status)}, not Available`,
+            );
           }
-          const emp = await tx.query('SELECT is_active FROM app.employees WHERE employee_id = $1', [
-            b.employee_id,
-          ]);
-          if (emp.rows.length === 0) throw new HttpError(404, 'Employee not found');
-          if (!emp.rows[0].is_active) throw new HttpError(409, 'Employee is not active');
+          const emp = await tx.query(
+            "SELECT is_active FROM app.employees WHERE employee_id = $1",
+            [b.employee_id],
+          );
+          if (emp.rows.length === 0)
+            throw new HttpError(404, "Employee not found");
+          if (!emp.rows[0].is_active)
+            throw new HttpError(409, "Employee is not active");
 
           const ins = await tx.query(
             `INSERT INTO app.asset_assignments (asset_id, employee_id, action, note, updated_by)
@@ -314,29 +379,32 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
              RETURNING assignment_id`,
             [b.asset_id, b.employee_id, b.note ?? null, who],
           );
-          await tx.query(`UPDATE app.assets SET status = 'Assigned' WHERE asset_id = $1`, [
-            b.asset_id,
-          ]);
+          await tx.query(
+            `UPDATE app.assets SET status = 'Assigned' WHERE asset_id = $1`,
+            [b.asset_id],
+          );
           return ins.rows[0];
         });
+        cache.clear();
         res.status(201).json(created);
       }),
     );
 
     // ---- RETURN ----
     app.post(
-      '/api/lakebase/assignments/return',
+      "/api/lakebase/assignments/return",
       handle(async (req, res) => {
         const b = ReturnBody.parse(req.body);
         const who = actor(req);
         const created = await withTransaction(appkit, async (tx) => {
           const asset = await tx.query(
-            'SELECT status FROM app.assets WHERE asset_id = $1 FOR UPDATE',
+            "SELECT status FROM app.assets WHERE asset_id = $1 FOR UPDATE",
             [b.asset_id],
           );
-          if (asset.rows.length === 0) throw new HttpError(404, 'Asset not found');
-          if (asset.rows[0].status !== 'Assigned') {
-            throw new HttpError(409, 'Asset is not currently assigned');
+          if (asset.rows.length === 0)
+            throw new HttpError(404, "Asset not found");
+          if (asset.rows[0].status !== "Assigned") {
+            throw new HttpError(409, "Asset is not currently assigned");
           }
           const holder = await tx.query(
             `SELECT employee_id FROM app.asset_assignments
@@ -347,13 +415,15 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
             `INSERT INTO app.asset_assignments (asset_id, employee_id, action, note, updated_by)
              VALUES ($1, $2, 'Return', $3, $4)
              RETURNING assignment_id`,
-            [b.asset_id, holder.rows[0].employee_id, b.note ?? 'Returned', who],
+            [b.asset_id, holder.rows[0].employee_id, b.note ?? "Returned", who],
           );
-          await tx.query(`UPDATE app.assets SET status = 'Available' WHERE asset_id = $1`, [
-            b.asset_id,
-          ]);
+          await tx.query(
+            `UPDATE app.assets SET status = 'Available' WHERE asset_id = $1`,
+            [b.asset_id],
+          );
           return ins.rows[0];
         });
+        cache.clear();
         res.status(201).json(created);
       }),
     );
