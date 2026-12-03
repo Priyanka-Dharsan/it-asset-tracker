@@ -48,7 +48,7 @@ Server-side time (from the app logs):
 
 Method: Free Edition has no scale-to-zero setting for this app, so the app was stopped and started manually to create a cold start. The average app start was about 181 s both before and after, so the code change did not affect it.
 
-Lakebase scale to zero on the dev branch: fixed at 5 minutes of inactivity on Free Edition (not configurable). After more than an hour of idle time the compute still showed Active, so the running app's open connections appear to keep it awake. After the app was stopped and restarted, the first assets request took 2308 ms from my PC, but the app log shows only 76 ms inside the app (against 4 to 7 ms for a normal cache miss). So any database wake-up cost at most about 70 ms. The rest was network and gateway time.
+Lakebase scale to zero on the dev branch: fixed at 5 minutes of inactivity on Free Edition (not configurable). After more than an hour of idle time the compute still showed Active, so the running app's open connections appear to keep it awake. After the app was stopped and restarted, the first assets request took 2308 ms from my PC, but the app log shows only 76 ms inside the app (against 4 to 7 ms for a normal cache miss). So any database wake-up cost at most about 70 ms.
 
 ## 4. Warehouse sizing
 - Size: 2X-Small
