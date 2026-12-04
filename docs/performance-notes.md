@@ -1,7 +1,9 @@
 # Session 19: Before and after performance notes
 
 Project: it-asset-tracker (dev)
+
 Date: 2026-12-02
+
 Plan: Databricks Free Edition (apps auto-stop after 24 h; one 2X-Small SQL warehouse; Lakebase scale to zero fixed at 5 minutes)
 
 ## 1. Changes made
