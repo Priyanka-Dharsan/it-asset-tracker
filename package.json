@@ -1,6 +1,6 @@
 {
   "name": "it-asset-tracker",
-  "version": "1.0.0",
+  "version": "0.8.0",
   "main": "dist/server.js",
   "type": "module",
   "packageManager": "pnpm@11.0.8",
