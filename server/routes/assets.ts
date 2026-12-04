@@ -100,6 +100,13 @@ const UpdateAssetBody = z
   .partial() // makes field optional
   .refine((b) => Object.keys(b).length > 0, "Nothing to update"); // checks atleast one field is supplied
 
+const CreateEmployeeBody = z.object({
+  employee_id: z.string().regex(/^E\d{3,}$/, "Employee id must look like E006"),
+  full_name: z.string().trim().min(1, "Name is required"),
+  department: z.string().trim().min(1, "Department is required"),
+  location: z.string().trim().min(1, "Location is required"),
+});
+
 const AssignBody = z.object({
   asset_id: z.string().min(1),
   employee_id: z.string().min(1),
@@ -160,6 +167,13 @@ function handle(fn: (req: Request, res: Response) => Promise<void>) {
         res
           .status(400)
           .json({ error: err.issues.map((i) => i.message).join("; ") });
+      } else if ((err as { code?: string }).code === "42501") {
+        // Postgres "insufficient_privilege"
+        log("info", "permission_denied", {
+          method: req.method,
+          path: req.path,
+        });
+        res.status(403).json({ error: "Permission denied" });
       } else {
         log("error", "request_failed", {
           method: req.method,
@@ -244,13 +258,38 @@ export async function setupAssetRoutes(appkit: AppKitWithLakebase) {
 
     app.get(
       "/api/lakebase/employees",
-      handle(async (req, res) => {
+      handle(async (req, res) => {        
         const rows = await cachedRows(
           "employees",
           "SELECT employee_id, full_name, department FROM app.employees WHERE is_active ORDER BY full_name",
           RowLimit.parse(req.query?.limit),
         );
         res.json(rows);
+      }),
+    );
+
+    // ---- CREATE an employee ----
+    app.post(
+      "/api/lakebase/employees",
+      handle(async (req, res) => {
+        const b = CreateEmployeeBody.parse(req.body);
+        try {
+          await appkit.lakebase.query(
+            `INSERT INTO app.employees (employee_id, full_name, department, location)
+             VALUES ($1, $2, $3, $4)`,
+            [b.employee_id, b.full_name, b.department, b.location],
+          );
+        } catch (err) {
+          if ((err as { code?: string }).code === "23505") {
+            throw new HttpError(
+              409,
+              `Employee ${b.employee_id} already exists`,
+            );
+          }
+          throw err;
+        }
+        cache.clear();
+        res.status(201).json({ employee_id: b.employee_id });
       }),
     );
 

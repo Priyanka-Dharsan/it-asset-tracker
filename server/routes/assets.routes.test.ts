@@ -139,3 +139,17 @@ describe("assigning an asset", () => {
     expect(tx.release).toHaveBeenCalled();
   });
 });
+
+describe("permission denied", () => {
+  it("returns 403 when the database refuses access", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { query, call } = await setup();
+    query.mockRejectedValueOnce(
+      Object.assign(new Error("denied"), { code: "42501" }),
+    );
+
+    const out = await call("GET /api/lakebase/employees");
+
+    expect(out.status).toBe(403);
+  });
+});
