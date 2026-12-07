@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: databricks/setup-cli@main
+      - uses: databricks/setup-cli@v1.30.0
       - run: databricks bundle validate -t dev
       - run: databricks bundle deploy -t dev
       - run: databricks bundle run app -t dev
@@ -40,7 +40,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: databricks/setup-cli@main
+      - uses: databricks/setup-cli@v1.30.0
       - run: databricks bundle validate -t prod
       - run: databricks bundle deploy -t prod
       - run: databricks bundle run app -t prod
+      - name: Smoke test prod
+        run: node scripts/smoke-dev.mjs
+        env:
+          APP_NAME: it-asset-tracker
