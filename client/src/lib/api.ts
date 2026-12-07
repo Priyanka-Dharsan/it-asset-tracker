@@ -13,9 +13,13 @@ export const isDenied = (err: unknown) =>
 export const errorText = (err: unknown) =>
   isDenied(err)
     ? "You don't have permission to do this. Contact your administrator."
-    : err instanceof Error
-      ? err.message
-      : "Request failed";
+    : err instanceof TypeError
+      ? "Could not reach the server. Check your connection and try again."
+      : err instanceof Error
+        ? err.message === "Something went wrong"
+          ? "Could not complete the action. Refresh to check whether it saved, then try again."
+          : err.message
+        : "Request failed";
 
 /** Calls the API; throws ApiError with the server's message on failure. */
 export async function call<T>(

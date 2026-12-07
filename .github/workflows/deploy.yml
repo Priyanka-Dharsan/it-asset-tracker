@@ -44,3 +44,7 @@ jobs:
       - run: databricks bundle validate -t prod
       - run: databricks bundle deploy -t prod
       - run: databricks bundle run app -t prod
+      - name: Smoke test prod
+        run: node scripts/smoke-dev.mjs
+        env:
+          APP_NAME: it-asset-tracker
